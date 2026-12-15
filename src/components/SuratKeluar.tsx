@@ -208,6 +208,10 @@ export default function SuratKeluar({
   const [pdfDataUri, setPdfDataUri] = useState<string>("");
   const [previewTab, setPreviewTab] = useState<"visual" | "pdf">("visual");
   const [copiedLinkKeluarId, setCopiedLinkKeluarId] = useState<string | null>(null);
+  const [isSendingEmail, setIsSendingEmail] = useState(false);
+  const [isResendModalOpen, setIsResendModalOpen] = useState(false);
+  const [resendToEmail, setResendToEmail] = useState("");
+  const [resendCcEmail, setResendCcEmail] = useState("");
 
   const handleCopyLinkKeluar = (letterId: string) => {
     const baseUrl = window.location.origin + window.location.pathname;
@@ -1022,6 +1026,108 @@ export default function SuratKeluar({
     }
   };
 
+  // Unified email dispatch & resend handler
+  const dispatchLetterEmail = async (
+    letter: LetterOut,
+    options?: { isResend?: boolean; overrideTo?: string; overrideCc?: string }
+  ) => {
+    const isResend = options?.isResend ?? false;
+    const targetEmail = (options?.overrideTo ?? letter.recipientEmail ?? companySetting.companyEmail).trim();
+    const targetCc = (options?.overrideCc !== undefined ? options.overrideCc : letter.recipientCcEmail || "").trim();
+
+    if (!targetEmail) {
+      alert("Alamat email penerima belum diisi.");
+      return;
+    }
+
+    setIsSendingEmail(true);
+    try {
+      let pdfBase64 = "";
+      try {
+        const doc = await generateLetterPDFDoc(letter);
+        if (doc) {
+          pdfBase64 = doc.output("datauristring").split(",")[1];
+        }
+      } catch (pdfErr) {
+        console.error("Failed to generate PDF for attachment:", pdfErr);
+      }
+
+      const sanitizedSubject = letter.subject
+        ? letter.subject.trim().replace(/[/\\?%*:|"<>\s]+/g, "_")
+        : "Surat_Keluar";
+      const finalAttachmentName = `${sanitizedSubject}.pdf`;
+
+      const res = await fetch("/api/email/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          to: targetEmail,
+          cc: targetCc || undefined,
+          subject: `[FGI OFFICE] - ${letter.subject}`,
+          body: letter.content,
+          attachmentName: finalAttachmentName,
+          pdfData: pdfBase64 || undefined,
+          letterData: {
+            letterNumber: letter.letterNumber,
+            letterDate: letter.letterDate,
+            recipient: letter.recipient,
+            recipientInstitution: letter.recipientInstitution,
+            signatory: letter.signatory,
+            verificationCode: letter.verificationCode,
+            status: "Terkirim"
+          }
+        })
+      });
+
+      const text = await res.text();
+      let resp: any;
+      try {
+        resp = JSON.parse(text);
+      } catch {
+        throw new Error(res.ok ? "Respons server tidak valid" : `HTTP ${res.status}: Gagal memproses respons server`);
+      }
+
+      if (resp.success) {
+        const ccNote = targetCc ? ` (CC: ${targetCc})` : "";
+        const statusNote = isResend
+          ? `Email dikirim ulang ke ${targetEmail}${ccNote} via Resend.`
+          : `Sent to ${targetEmail}${ccNote} via Resend official correspondence channel.`;
+        onUpdateStatus(letter.id, "Terkirim", statusNote);
+        setSelectedLetter({
+          ...letter,
+          status: "Terkirim",
+          recipientEmail: targetEmail,
+          recipientCcEmail: targetCc || letter.recipientCcEmail
+        });
+
+        const isSimulation = resp.deliveryMethod && resp.deliveryMethod.includes("SIMULATION");
+        if (isSimulation) {
+          alert(
+            `[Mode Simulasi] Email surat keluar "${letter.subject}" ${isResend ? "berhasil dikirim ulang (simulasi)" : "disimulasikan siap kirim"} ke ${targetEmail}${ccNote}.\n\n(Tip: Isi 'RESEND_API_KEY' di secrets untuk pengiriman nyata!)`
+          );
+        } else {
+          alert(
+            `[Resend Sukses] Surat resmi "${letter.subject}" berhasil ${isResend ? "dikirim ulang" : "dikirimkan"} ke alamat ${targetEmail}${ccNote} menggunakan provider Resend!`
+          );
+        }
+        setIsResendModalOpen(false);
+      } else {
+        alert(`Gagal mengirim email: ${resp.error || "Server error"}`);
+      }
+    } catch (err: any) {
+      console.error(err);
+      alert(err?.message || "Terjadi kegagalan koneksi saat menghubungi server pengiriman.");
+    } finally {
+      setIsSendingEmail(false);
+    }
+  };
+
+  const openResendModal = (letter: LetterOut) => {
+    setResendToEmail(letter.recipientEmail || companySetting.companyEmail || "");
+    setResendCcEmail(letter.recipientCcEmail || "");
+    setIsResendModalOpen(true);
+  };
+
   const isViewer = currentRole === "Viewer";
   const canDraft = currentRole === "Super Admin" || currentRole === "Staff";
   const canMngrApproval = currentRole === "Super Admin" || currentRole === "Manager" || currentRole === "Direktur";
@@ -1242,77 +1348,27 @@ export default function SuratKeluar({
                     {/* DISPATCH/SEND TO RECIPIENT */}
                     {(selectedLetter.status === "Approved Direktur" || (selectedLetter.status === "Approved Manager" && currentRole === "Super Admin")) && (
                       <button 
-                        onClick={async () => {
-                          onUpdateStatus(selectedLetter.id, "Terkirim", "Sent to recipient via Resend official correspondence channel.");
-                          setSelectedLetter({...selectedLetter, status: "Terkirim"});
-                          // Generate PDF base64 data for attachment
-                          let pdfBase64 = "";
-                          try {
-                            const doc = await generateLetterPDFDoc(selectedLetter);
-                            if (doc) {
-                              pdfBase64 = doc.output("datauristring").split(",")[1];
-                            }
-                          } catch (pdfErr) {
-                            console.error("Failed to generate PDF for attachment:", pdfErr);
-                          }
-
-                          const sanitizedSubject = selectedLetter.subject
-                            ? selectedLetter.subject.trim().replace(/[/\\?%*:|"<>\s]+/g, "_")
-                            : "Surat_Keluar";
-                          const finalAttachmentName = `${sanitizedSubject}.pdf`;
-
-                          // Transmit email via Resend API
-                          fetch("/api/email/send", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({
-                              to: selectedLetter.recipientEmail || companySetting.companyEmail,
-                              cc: selectedLetter.recipientCcEmail || undefined,
-                              subject: `[FGI OFFICE] - ${selectedLetter.subject}`,
-                              body: selectedLetter.content,
-                              attachmentName: finalAttachmentName,
-                              pdfData: pdfBase64 || undefined,
-                              letterData: {
-                                letterNumber: selectedLetter.letterNumber,
-                                letterDate: selectedLetter.letterDate,
-                                recipient: selectedLetter.recipient,
-                                recipientInstitution: selectedLetter.recipientInstitution,
-                                signatory: selectedLetter.signatory,
-                                verificationCode: selectedLetter.verificationCode,
-                                status: "Terkirim"
-                              }
-                            })
-                          }).then(async res => {
-                            const text = await res.text();
-                            try {
-                              return JSON.parse(text);
-                            } catch {
-                              throw new Error(res.ok ? "Respons server tidak valid" : `HTTP ${res.status}: Gagal memproses respons server`);
-                            }
-                          }).then(resp => {
-                            if (resp.success) {
-                              const targetEmail = selectedLetter.recipientEmail || companySetting.companyEmail;
-                              const ccNote = selectedLetter.recipientCcEmail ? ` (CC: ${selectedLetter.recipientCcEmail})` : "";
-                              const isSimulation = resp.deliveryMethod && resp.deliveryMethod.includes("SIMULATION");
-                              
-                              if (isSimulation) {
-                                alert(`[Mode Simulasi] Email surat keluar "${selectedLetter.subject}" disimulasikan siap kirim ke ${targetEmail}${ccNote}.\n\n(Tip: Isi 'RESEND_API_KEY' di secrets untuk pengiriman nyata!)`);
-                              } else {
-                                alert(`[Resend Sukses] Surat resmi "${selectedLetter.subject}" berhasil dikirimkan ke alamat ${targetEmail}${ccNote} menggunakan provider Resend!`);
-                              }
-                            } else {
-                              alert(`Gagal mengirim email: ${resp.error || 'Server error'}`);
-                            }
-                          }).catch(err => {
-                            console.error(err);
-                            alert("Terjadi kegagalan koneksi saat menghubungi server pengiriman.");
-                          });
-                        }}
-                        className="flex-1 md:flex-none flex items-center justify-center space-x-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-1.5 px-4 rounded text-xs transition-all animate-bounce"
+                        disabled={isSendingEmail}
+                        onClick={() => dispatchLetterEmail(selectedLetter, { isResend: false })}
+                        className="flex-1 md:flex-none flex items-center justify-center space-x-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold py-1.5 px-4 rounded text-xs transition-all animate-bounce cursor-pointer"
                         id="btn-dispatch-terkirim"
                       >
                         <Send className="h-3 w-3" />
-                        <span>Kirim Surat Resmi (Resend)</span>
+                        <span>{isSendingEmail ? "Mengirim..." : "Kirim Surat Resmi (Resend)"}</span>
+                      </button>
+                    )}
+
+                    {/* RESEND EMAIL (WHEN ALREADY SENT) */}
+                    {selectedLetter.status === "Terkirim" && !isViewer && (
+                      <button
+                        disabled={isSendingEmail}
+                        onClick={() => openResendModal(selectedLetter)}
+                        className="flex-1 md:flex-none flex items-center justify-center space-x-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold py-1.5 px-3.5 rounded text-xs transition-all cursor-pointer shadow-sm"
+                        id="btn-resend-email"
+                        title="Kirim ulang surat resmi ke email penerima"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${isSendingEmail ? "animate-spin" : ""}`} />
+                        <span>{isSendingEmail ? "Mengirim Ulang..." : "Kirim Ulang Email"}</span>
                       </button>
                     )}
 
@@ -2481,9 +2537,21 @@ export default function SuratKeluar({
             </div>
 
             {/* Footer Buttons */}
-            <div className="p-4 bg-slate-100 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-850 flex justify-between items-center">
+            <div className="p-4 bg-slate-100 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-850 flex flex-wrap gap-2 justify-between items-center">
               <span className="text-[10px] font-semibold text-slate-400">FGI Mail Preview Engine v2</span>
-              <div className="flex items-center space-x-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {!isViewer && (selectedLetter.status === "Terkirim" || selectedLetter.status === "Approved Direktur" || (selectedLetter.status === "Approved Manager" && currentRole === "Super Admin")) && (
+                  <button
+                    type="button"
+                    disabled={isSendingEmail}
+                    onClick={() => openResendModal(selectedLetter)}
+                    className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold py-2 px-4 rounded-lg shadow-md transition-all flex items-center space-x-1.5 cursor-pointer"
+                    id="btn-modal-resend-email"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isSendingEmail ? "animate-spin" : ""}`} />
+                    <span>{selectedLetter.status === "Terkirim" ? "Kirim Ulang Email" : "Kirim Email Sekarang"}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setIsPrintPreviewModalOpen(true)}
@@ -2500,6 +2568,91 @@ export default function SuratKeluar({
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Kirim Ulang Email (Resend Confirmation & Recipient Adjustment) */}
+      {isResendModalOpen && selectedLetter && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex justify-center items-center z-[70] p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+            <div className="p-4 bg-emerald-600 text-white font-bold text-sm flex justify-between items-center">
+              <div className="flex items-center space-x-2">
+                <RefreshCw className="h-4 w-4" />
+                <span>Kirim Ulang Email Surat Resmi</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsResendModalOpen(false)}
+                className="text-white/80 hover:text-white cursor-pointer"
+              >
+                <X className="h-4.5 w-4.5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                dispatchLetterEmail(selectedLetter, {
+                  isResend: selectedLetter.status === "Terkirim",
+                  overrideTo: resendToEmail,
+                  overrideCc: resendCcEmail
+                });
+              }}
+              className="p-5 space-y-4 text-xs md:text-sm"
+            >
+              <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Perihal & Nomor Surat</span>
+                <p className="font-bold text-slate-800 dark:text-slate-100 text-xs">{selectedLetter.subject}</p>
+                <p className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400">{selectedLetter.letterNumber}</p>
+              </div>
+
+              <div>
+                <label className="block text-slate-600 dark:text-slate-300 font-semibold mb-1 text-xs">
+                  Email Utama Penerima (To) <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={resendToEmail}
+                  onChange={(e) => setResendToEmail(e.target.value)}
+                  placeholder="Contoh: penerima@instansi.com"
+                  className="w-full p-2.5 border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-xs focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-slate-600 dark:text-slate-300 font-semibold mb-1 text-xs">
+                  Email CC / Tembusan (Opsional)
+                </label>
+                <input
+                  type="email"
+                  value={resendCcEmail}
+                  onChange={(e) => setResendCcEmail(e.target.value)}
+                  placeholder="Contoh: cc.pimpinan@instansi.com"
+                  className="w-full p-2.5 border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-xs focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+
+              <div className="flex justify-end items-center space-x-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsResendModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSendingEmail}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-sm flex items-center space-x-1.5 cursor-pointer"
+                  id="btn-confirm-resend-email"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>{isSendingEmail ? "Mengirim..." : "Kirim Ulang Sekarang"}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

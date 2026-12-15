@@ -44,7 +44,8 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: "50mb" }));
+  app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
   // Log incoming requests for audit transparency
   app.use((req, res, next) => {
@@ -833,9 +834,14 @@ Harap pastikan output Anda mematuhi skema JSON di atas dengan sempurna. Jangan m
           resendPayload.cc = cc;
         }
 
-        const response = await resend.emails.send(resendPayload);
+        const { data, error: resendError } = await resend.emails.send(resendPayload);
 
-        console.log("[RESEND ENGINE] Dispatch success response data:", response);
+        if (resendError) {
+          console.error("Resend API rejected email:", resendError.message);
+          return res.status(400).json({ error: resendError.message || "Gagal mengirim email melalui Resend" });
+        }
+
+        console.log("[RESEND ENGINE] Dispatch success ID:", data?.id);
 
         return res.json({
           success: true,
@@ -874,6 +880,25 @@ Harap pastikan output Anda mematuhi skema JSON di atas dengan sempurna. Jangan m
       console.error("Resend delivery failed:", error);
       res.status(500).json({ error: error.message || "Gagal menghubungkan ke Resend API Gateway" });
     }
+  });
+
+  // Return JSON 404 for unknown /api routes instead of falling through to SPA HTML
+  app.use("/api", (req, res) => {
+    res.status(404).json({ error: `API endpoint not found: ${req.method} ${req.originalUrl}` });
+  });
+
+  // Global JSON error handler (handles PayloadTooLargeError, malformed JSON, etc.)
+  app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.path.startsWith("/api") || req.originalUrl.startsWith("/api")) {
+      const status = err.status || err.statusCode || 500;
+      console.error(`[API ERROR] ${status} on ${req.method} ${req.originalUrl}:`, err.message);
+      return res.status(status).json({
+        error: err.type === "entity.too.large"
+          ? "Ukuran lampiran terlalu besar untuk dikirim."
+          : err.message || "Terjadi kesalahan pada server API."
+      });
+    }
+    next(err);
   });
 
   // Vite development vs production compiler modes

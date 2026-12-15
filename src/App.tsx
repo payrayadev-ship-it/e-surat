@@ -1068,7 +1068,6 @@ Sistem Otomatis e-Office FORSDIG`;
           body: emailBody,
           attachmentName: finalAttachmentName,
           pdfData: pdfBase64 || undefined,
-          pdfBase64: pdfBase64 || undefined,
           letterData: {
             letterNumber: selectedLetter?.letterNumber || "-",
             letterDate: selectedLetter?.letterDate || "-",
@@ -1080,7 +1079,14 @@ Sistem Otomatis e-Office FORSDIG`;
           }
         })
       })
-      .then(res => res.json())
+      .then(async res => {
+        const text = await res.text();
+        try {
+          return JSON.parse(text);
+        } catch {
+          throw new Error(res.ok ? "Respons server tidak valid" : `HTTP ${res.status}: ${text.slice(0, 120)}`);
+        }
+      })
       .then(resp => {
         if (resp.success) {
           const isSimulation = resp.deliveryMethod && resp.deliveryMethod.includes("SIMULATION");

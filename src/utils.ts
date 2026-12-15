@@ -25,14 +25,14 @@ export function generateVerificationQR(code: string, width = 120, height = 120):
           const x = margin + c * cellW;
           const y = margin + r * cellH;
           // Draw rect with slight overlap to prevent hairline cracks in some SVG renderers
-          rects.push(`<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${(cellW + 0.05).toFixed(2)}" height="${(cellH + 0.05).toFixed(2)}" fill="currentColor" />`);
+          rects.push(`<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${(cellW + 0.05).toFixed(2)}" height="${(cellH + 0.05).toFixed(2)}" fill="#000000" />`);
         }
       }
     }
 
     return `
-      <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" fill="none" xmlns="http://www.w3.org/2000/svg" class="text-slate-900 dark:text-slate-100">
-        <rect width="${width}" height="${height}" rx="6" fill="#FFFFFF" />
+      <svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <rect width="${width}" height="${height}" fill="#FFFFFF" />
         ${rects.join("\n")}
       </svg>
     `;
@@ -56,7 +56,7 @@ export async function generateVerificationQRDataURL(code: string, width = 300): 
       width,
       margin: 1,
       color: {
-        dark: "#0f172a",
+        dark: "#000000",
         light: "#ffffff"
       }
     });
@@ -81,7 +81,7 @@ export async function downloadVerificationQRPNG(
     width: 480,
     margin: 2,
     color: {
-      dark: "#0f172a",
+      dark: "#000000",
       light: "#ffffff"
     }
   });

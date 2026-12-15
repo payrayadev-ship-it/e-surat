@@ -937,38 +937,9 @@ export default function SuratKeluar({
     // Render signature if signature is enabled & available
     const activeSignature = letter.signatureUrl || sigDataUrl;
 
-    // --- Draw beautiful digital watermark stamp overlay behind signature ---
-    try {
-      // Draw Circular Watermark Stamp border in light executive blue
-      doc.setDrawColor(29, 78, 216, 0.15); // light ink blue with 15% opacity
-      doc.setLineWidth(0.4);
-      doc.circle(signX + 18, footerY + 12, 10);
-      doc.circle(signX + 18, footerY + 12, 11);
-      
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(5.5);
-      doc.setTextColor(29, 78, 216);
-      doc.text("PT. FORESYNDO", signX + 18, footerY + 10, { align: "center" });
-      doc.text("GLOBAL INDO", signX + 18, footerY + 12.5, { align: "center" });
-      
-      doc.setFontSize(4.5);
-      doc.setFillColor(29, 78, 216);
-      doc.roundedRect(signX + 9, footerY + 14, 18, 4, 0.5, 0.5, "F");
-      doc.setTextColor(255, 255, 255);
-      doc.text("APPROVED e-SIGN", signX + 18, footerY + 17, { align: "center" });
-    } catch (stampErr) {
-      console.warn("Failed drawing digital stamp vector:", stampErr);
-    }
-
     if (letter.signatureEnabled && letter.signatureType === "QR") {
       // Draw signature as a sophisticated official QR Code digital signature (TTE Barcode)
       const sigCode = `DOKUMEN TERVERIFIKASI SAH - SERTIFIKAT SAH (${letter.verificationCode})`;
-      
-      // Draw a neat bounding box with scan indicator
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(16, 185, 129);
-      doc.setLineWidth(0.25);
-      doc.roundedRect(signX, footerY + 5, 44, 16, 1, 1, "FD");
 
       // Draw real mini TTE QR Code image inside signature bounding box
       try {
@@ -1311,7 +1282,14 @@ export default function SuratKeluar({
                                 status: "Terkirim"
                               }
                             })
-                          }).then(res => res.json()).then(resp => {
+                          }).then(async res => {
+                            const text = await res.text();
+                            try {
+                              return JSON.parse(text);
+                            } catch {
+                              throw new Error(res.ok ? "Respons server tidak valid" : `HTTP ${res.status}: Gagal memproses respons server`);
+                            }
+                          }).then(resp => {
                             if (resp.success) {
                               const targetEmail = selectedLetter.recipientEmail || companySetting.companyEmail;
                               const ccNote = selectedLetter.recipientCcEmail ? ` (CC: ${selectedLetter.recipientCcEmail})` : "";

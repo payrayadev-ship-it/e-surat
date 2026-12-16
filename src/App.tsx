@@ -613,6 +613,43 @@ export default function App() {
       doc.setFontSize(8.5);
       doc.setTextColor(100, 116, 139);
       doc.text("Direktur Penandatangan TTE", 120, footerY + 23.5);
+
+      if (letter.tembusan && typeof letter.tembusan === "string" && letter.tembusan.trim()) {
+        const tembusanItems = letter.tembusan
+          .split(/\r?\n/)
+          .map((item: string) => item.trim())
+          .filter(Boolean);
+        if (tembusanItems.length > 0) {
+          let tembusanY = footerY + 34;
+          if (tembusanY + 12 > 282) {
+            doc.addPage();
+            currentPage++;
+            tembusanY = drawLetterhead(currentPage) + 10;
+          }
+          doc.setFont("helvetica", "bold");
+          doc.setFontSize(8.5);
+          doc.setTextColor(15, 23, 42);
+          doc.text("Tembusan Yth.:", leftMargin, tembusanY);
+          tembusanY += 4.2;
+
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(8);
+          doc.setTextColor(51, 65, 85);
+          tembusanItems.forEach((item: string) => {
+            const wrapped = doc.splitTextToSize(item, contentWidth - 4);
+            if (tembusanY + wrapped.length * 3.8 > 282) {
+              doc.addPage();
+              currentPage++;
+              tembusanY = drawLetterhead(currentPage) + 10;
+              doc.setFont("helvetica", "normal");
+              doc.setFontSize(8);
+              doc.setTextColor(51, 65, 85);
+            }
+            doc.text(wrapped, leftMargin + 2, tembusanY);
+            tembusanY += wrapped.length * 3.8;
+          });
+        }
+      }
     }
 
     return doc;

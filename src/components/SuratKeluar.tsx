@@ -176,6 +176,7 @@ export default function SuratKeluar({
   const [recipientInst, setRecipientInst] = useState("");
   const [recipientEmail, setRecipientEmail] = useState("");
   const [recipientCcEmail, setRecipientCcEmail] = useState("");
+  const [tembusanVal, setTembusanVal] = useState("");
   const [subjectVal, setSubjectVal] = useState("");
   const [contentVal, setContentVal] = useState("");
   const [signatoryName, setSignatoryName] = useState("Ir. Joko Sutrisno, M.T.");
@@ -497,6 +498,9 @@ export default function SuratKeluar({
     if (recipientCcEmail) {
       newLetterData.recipientCcEmail = recipientCcEmail;
     }
+    if (tembusanVal.trim()) {
+      newLetterData.tembusan = tembusanVal.trim();
+    }
 
     if (sigType !== "QR" && sigDataUrl !== "") {
       newLetterData.signatureUrl = sigDataUrl;
@@ -509,6 +513,7 @@ export default function SuratKeluar({
     setRecipientInst("");
     setRecipientEmail("");
     setRecipientCcEmail("");
+    setTembusanVal("");
     setSubjectVal("");
     setContentVal("");
     setSelectedTpl("");
@@ -1015,6 +1020,53 @@ export default function SuratKeluar({
     doc.setTextColor(71, 85, 105);
     doc.text("Direktur Utama", signX, footerY + 27.2);
 
+    // --- 9. Tembusan Resmi Surat Keluar (jika ada) ---
+    if (letter.tembusan && letter.tembusan.trim()) {
+      const tembusanItems = letter.tembusan
+        .split(/\r?\n/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+      if (tembusanItems.length > 0) {
+        let tembusanY = footerY + 34;
+        const estimatedLines = tembusanItems.reduce((acc, item) => {
+          const wrapped = doc.splitTextToSize(item, contentWidth - 4);
+          return acc + wrapped.length;
+        }, 0);
+        const estimatedHeight = 6 + estimatedLines * 4;
+
+        if (tembusanY + estimatedHeight > 282) {
+          doc.addPage();
+          currentPage++;
+          tembusanY = drawLetterhead(currentPage) + 10;
+        }
+
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text("Tembusan Yth.:", leftMargin, tembusanY);
+        tembusanY += 4.2;
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        doc.setTextColor(51, 65, 85);
+
+        tembusanItems.forEach((item) => {
+          const wrapped = doc.splitTextToSize(item, contentWidth - 4);
+          if (tembusanY + wrapped.length * 3.8 > 282) {
+            doc.addPage();
+            currentPage++;
+            tembusanY = drawLetterhead(currentPage) + 10;
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8);
+            doc.setTextColor(51, 65, 85);
+          }
+          doc.text(wrapped, leftMargin + 2, tembusanY);
+          tembusanY += wrapped.length * 3.8;
+        });
+      }
+    }
+
     return doc;
   };
 
@@ -1074,6 +1126,7 @@ export default function SuratKeluar({
             recipientInstitution: letter.recipientInstitution,
             signatory: letter.signatory,
             verificationCode: letter.verificationCode,
+            tembusan: letter.tembusan || undefined,
             status: "Terkirim"
           }
         })
@@ -1625,6 +1678,22 @@ export default function SuratKeluar({
                     <p className="text-[10px] text-slate-500">Direktur Utama</p>
                   </div>
                 </div>
+
+                {/* Tembusan Surat (Kop Preview) */}
+                {selectedLetter.tembusan && selectedLetter.tembusan.trim() && (
+                  <div className="mt-6 pt-4 border-t border-dashed border-slate-200 text-[11px] font-sans text-slate-700 leading-relaxed">
+                    <p className="font-bold text-slate-900 mb-1">Tembusan Yth.:</p>
+                    <div className="pl-2 space-y-0.5">
+                      {selectedLetter.tembusan
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .map((line, idx) => (
+                          <p key={idx}>{line}</p>
+                        ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -1879,6 +1948,23 @@ export default function SuratKeluar({
                   onChange={(val) => setContentVal(val)}
                   placeholder="Narasi utama atau isi draf surat resmi..."
                 />
+              </div>
+
+              <div>
+                <label className="block text-slate-500 font-semibold mb-1">
+                  Tembusan Surat Resmi (Opsional — Tampil di Bagian Bawah Surat &amp; PDF)
+                </label>
+                <textarea
+                  rows={3}
+                  value={tembusanVal}
+                  onChange={(e) => setTembusanVal(e.target.value)}
+                  placeholder={"Contoh:\n1. Yth. Direktur Utama PT Foresyndo Global Indonesia\n2. Kepala Divisi Legal & Kepatuhan\n3. Arsip"}
+                  className="w-full p-2.5 border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 text-xs leading-relaxed focus:ring-2 focus:ring-blue-500"
+                  id="input-tembusan-surat"
+                />
+                <span className="text-[10px] text-slate-400 mt-1 block">
+                  Pisahkan setiap penerima tembusan dengan baris baru (Enter).
+                </span>
               </div>
 
               {/* Digital E-Signature Selection */}
@@ -2489,6 +2575,12 @@ export default function SuratKeluar({
                         <span className="text-slate-505">Penandatangan</span>
                         <span className="font-medium text-slate-850">{selectedLetter.signatory || '-'}</span>
                       </div>
+                      {selectedLetter.tembusan && (
+                        <div className="py-2 flex justify-between gap-4">
+                          <span className="text-slate-505 shrink-0">Tembusan Yth.</span>
+                          <span className="font-medium text-slate-850 text-right whitespace-pre-line">{selectedLetter.tembusan}</span>
+                        </div>
+                      )}
                       <div className="py-2 flex justify-between">
                         <span className="text-slate-505">Kode Verifikasi TTE</span>
                         <span className="font-mono font-bold text-slate-850 bg-slate-150 px-1.5 py-0.5 rounded text-[10px]">{selectedLetter.verificationCode}</span>
@@ -2913,6 +3005,22 @@ export default function SuratKeluar({
                         </div>
                       </div>
                     </div>
+
+                    {/* Tembusan Surat (Print Preview A4) */}
+                    {selectedLetter.tembusan && selectedLetter.tembusan.trim() && (
+                      <div className="mt-6 pt-4 border-t border-dashed border-slate-200 text-xs font-sans text-slate-700 leading-relaxed">
+                        <p className="font-bold text-slate-900 mb-1">Tembusan Yth.:</p>
+                        <div className="pl-2 space-y-0.5">
+                          {selectedLetter.tembusan
+                            .split(/\r?\n/)
+                            .map((line) => line.trim())
+                            .filter(Boolean)
+                            .map((line, idx) => (
+                              <p key={idx}>{line}</p>
+                            ))}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Footer Page Number mockup */}
                     <div className="absolute bottom-4 right-8 text-[10px] font-sans text-slate-400 font-semibold">

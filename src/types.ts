@@ -41,6 +41,7 @@ export interface LetterOut {
   recipientInstitution: string;
   recipientEmail?: string; // Target email for official dispatch
   recipientCcEmail?: string; // Target CC email for official copy dispatch
+  tembusan?: string; // Daftar pihak tembusan resmi di dalam dokumen surat (pisahkan per baris)
   subject: string;
   content: string;
   category?: string; // e.g. "Undangan", "Penawaran", "Tugas", "Keputusan", "Pemberitahuan", "Lainnya"

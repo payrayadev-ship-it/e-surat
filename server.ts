@@ -773,6 +773,12 @@ Harap pastikan output Anda mematuhi skema JSON di atas dengan sempurna. Jangan m
               <td class="meta-label">Kode Verifikasi TTE</td>
               <td class="meta-value meta-mono">${letterData.verificationCode || '-'}</td>
             </tr>
+            ${letterData.tembusan ? `
+            <tr class="meta-row">
+              <td class="meta-label">Tembusan Yth.</td>
+              <td class="meta-value" style="white-space: pre-line;">${letterData.tembusan}</td>
+            </tr>
+            ` : ''}
             <tr class="meta-row">
               <td class="meta-label">Status Dokumen</td>
               <td class="meta-value">

@@ -516,18 +516,39 @@ export default function App() {
         rawContent = rawContent.replace(regex, val);
       });
 
-      const paragraphs = rawContent.split(/\n+/).map((p: string) => p.trim()).filter(Boolean);
-      const paragraphGap = 6;
-      const footerSafeZoneY = 210;
+      const tembusanItems = (letter.tembusan && typeof letter.tembusan === "string" && letter.tembusan.trim())
+        ? letter.tembusan.split(/\r?\n/).map((item: string) => item.trim()).filter(Boolean)
+        : [];
 
+      let tembusanBlockHeight = 0;
+      if (tembusanItems.length > 0) {
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        const totalTembusanLines = tembusanItems.reduce((acc: number, item: string) => {
+          const wrapped = doc.splitTextToSize(item, contentWidth - 4) as string[];
+          return acc + wrapped.length;
+        }, 0);
+        tembusanBlockHeight = 4.2 + totalTembusanLines * 3.6;
+      }
+
+      const maxBottomY = 281;
+      const neededAfterFooterY = tembusanItems.length > 0 ? (42 + tembusanBlockHeight) : 31;
+      const maxFooterY = maxBottomY - neededAfterFooterY;
+
+      doc.setFont("times", "normal");
+      doc.setFontSize(11);
       doc.setTextColor(15, 23, 42);
+
+      const paragraphs = rawContent.split(/\n+/).map((p: string) => p.trim()).filter(Boolean);
+      const paragraphGap = 5.5;
+      const footerSafeZoneY = Math.max(165, Math.min(245, maxFooterY - 9));
 
       for (let i = 0; i < paragraphs.length; i++) {
         const pText = paragraphs[i];
         const pWrappedLines = doc.splitTextToSize(pText, contentWidth);
         const pHeight = pWrappedLines.length * 5.2;
 
-        if (bodyY + pHeight > (currentPage === 1 ? footerSafeZoneY : 240)) {
+        if (bodyY + pHeight > (currentPage === 1 ? footerSafeZoneY : 245)) {
           doc.addPage();
           currentPage++;
           bodyY = drawLetterhead(currentPage) + 12;
@@ -544,12 +565,17 @@ export default function App() {
         bodyY += pHeight + paragraphGap;
       }
 
-      let footerY = 228;
-      if (bodyY > 218) {
+      const lastContentY = paragraphs.length > 0 ? bodyY - paragraphGap : bodyY;
+      const minFooterY = lastContentY + 9;
+      let footerY: number;
+
+      if (minFooterY > maxFooterY) {
         doc.addPage();
         currentPage++;
-        let finalHeaderY = drawLetterhead(currentPage);
-        footerY = finalHeaderY + 25;
+        const finalHeaderY = drawLetterhead(currentPage);
+        footerY = Math.min(finalHeaderY + 14, maxFooterY);
+      } else {
+        footerY = minFooterY;
       }
 
       // Draw modern background card for authenticity code
@@ -614,41 +640,30 @@ export default function App() {
       doc.setTextColor(100, 116, 139);
       doc.text("Direktur Penandatangan TTE", 120, footerY + 23.5);
 
-      if (letter.tembusan && typeof letter.tembusan === "string" && letter.tembusan.trim()) {
-        const tembusanItems = letter.tembusan
-          .split(/\r?\n/)
-          .map((item: string) => item.trim())
-          .filter(Boolean);
-        if (tembusanItems.length > 0) {
-          let tembusanY = footerY + 34;
-          if (tembusanY + 12 > 282) {
+      if (tembusanItems.length > 0) {
+        let tembusanY = footerY + 42;
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text("Tembusan Yth.:", leftMargin, tembusanY);
+        tembusanY += 4.2;
+
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        doc.setTextColor(51, 65, 85);
+        tembusanItems.forEach((item: string) => {
+          const wrapped = doc.splitTextToSize(item, contentWidth - 4) as string[];
+          if (tembusanY + wrapped.length * 3.6 > maxBottomY) {
             doc.addPage();
             currentPage++;
             tembusanY = drawLetterhead(currentPage) + 10;
+            doc.setFont("helvetica", "normal");
+            doc.setFontSize(8);
+            doc.setTextColor(51, 65, 85);
           }
-          doc.setFont("helvetica", "bold");
-          doc.setFontSize(8.5);
-          doc.setTextColor(15, 23, 42);
-          doc.text("Tembusan Yth.:", leftMargin, tembusanY);
-          tembusanY += 4.2;
-
-          doc.setFont("helvetica", "normal");
-          doc.setFontSize(8);
-          doc.setTextColor(51, 65, 85);
-          tembusanItems.forEach((item: string) => {
-            const wrapped = doc.splitTextToSize(item, contentWidth - 4);
-            if (tembusanY + wrapped.length * 3.8 > 282) {
-              doc.addPage();
-              currentPage++;
-              tembusanY = drawLetterhead(currentPage) + 10;
-              doc.setFont("helvetica", "normal");
-              doc.setFontSize(8);
-              doc.setTextColor(51, 65, 85);
-            }
-            doc.text(wrapped, leftMargin + 2, tembusanY);
-            tembusanY += wrapped.length * 3.8;
-          });
-        }
+          doc.text(wrapped, leftMargin + 2, tembusanY);
+          tembusanY += wrapped.length * 3.6;
+        });
       }
     }
 
@@ -1163,6 +1178,30 @@ Sistem Otomatis e-Office FORSDIG`;
     }
   };
 
+  const handleUpdateLetterOut = async (letterId: string, updatedFields: Partial<LetterOut>) => {
+    const targetLetter = lettersOut.find(l => l.id === letterId);
+    if (!targetLetter) return;
+
+    const hNode = {
+      role: currentUser?.role || "Staff",
+      user: currentUser?.name || "User",
+      action: "Edited",
+      note: "Konsep draft surat diperbarui.",
+      timestamp: new Date().toISOString()
+    };
+    const hist = targetLetter.approvalHistory ? [...targetLetter.approvalHistory, hNode] : [hNode];
+
+    try {
+      await updateDoc(doc(db, "letters_out", letterId), sanitizeForFirestore({
+        ...updatedFields,
+        approvalHistory: hist
+      }));
+      addAuditLog(`Mengedit konsep draft surat keluar nomor: ${updatedFields.letterNumber || targetLetter.letterNumber}`, "Edit Surat");
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `letters_out/${letterId}`);
+    }
+  };
+
   const handleUpdateStatusOut = async (letterId: string, status: LetterOut["status"], note?: string) => {
     const targetLetter = lettersOut.find(l => l.id === letterId);
     if (!targetLetter) return;
@@ -1280,6 +1319,7 @@ Sistem Otomatis e-Office FORSDIG`;
             currentUser={currentUser}
             companySetting={companySetting}
             onAddLetter={handleAddLetterOut}
+            onUpdateLetter={handleUpdateLetterOut}
             onUpdateStatus={handleUpdateStatusOut}
           />
         );

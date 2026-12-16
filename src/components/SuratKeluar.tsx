@@ -13,6 +13,7 @@ interface SuratKeluarProps {
   currentUser: UserProfile;
   companySetting: CompanySetting;
   onAddLetter: (letter: Omit<LetterOut, "id" | "createdAt">) => void;
+  onUpdateLetter: (letterId: string, updatedFields: Partial<LetterOut>) => void;
   onUpdateStatus: (letterId: string, status: LetterOut["status"], note?: string) => void;
 }
 
@@ -165,6 +166,7 @@ export default function SuratKeluar({
   currentUser, 
   companySetting, 
   onAddLetter, 
+  onUpdateLetter,
   onUpdateStatus 
 }: SuratKeluarProps) {
   const [searchTerm, setSearchTerm] = useState("");
@@ -172,6 +174,8 @@ export default function SuratKeluar({
 
   // Form States
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [editingDraft, setEditingDraft] = useState<LetterOut | null>(null);
+  const [letterNumberVal, setLetterNumberVal] = useState("");
   const [recipientName, setRecipientName] = useState("");
   const [recipientInst, setRecipientInst] = useState("");
   const [recipientEmail, setRecipientEmail] = useState("");
@@ -249,6 +253,34 @@ export default function SuratKeluar({
     }
   }, [isPrintPreviewModalOpen, selectedLetter, companySetting]);
 
+  // Keep selectedLetter synchronized with live Firestore updates
+  useEffect(() => {
+    if (selectedLetter) {
+      const latest = letters.find((l) => l.id === selectedLetter.id);
+      if (latest) {
+        setSelectedLetter(latest);
+      }
+    }
+  }, [letters]);
+
+  // Pre-render saved canvas signature when opening edit modal
+  useEffect(() => {
+    if (isAddOpen && sigType === "Canvas" && canvasRef.current) {
+      const canvas = canvasRef.current;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (sigDataUrl) {
+        const img = new window.Image();
+        img.onload = () => {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        };
+        img.src = sigDataUrl;
+      }
+    }
+  }, [isAddOpen, editingDraft, sigType]);
+
   // Filter keys
   const filteredLetters = letters.filter(l => 
     l.subject.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -268,12 +300,12 @@ export default function SuratKeluar({
   const getSubstitutedContent = (rawText: string) => {
     return injectTemplateVariables(rawText, {
       nomor_surat: selectedLetter?.letterNumber || "FORSDIG/2026/06/[AUTO]",
-      tanggal: getCurrentFormattedDate(),
-      nama_penerima: recipientName || "[Nama Penerima]",
-      alamat: recipientInst || "[Instansi Penerima]",
-      jabatan: signatoryName || "[Jabatan Penandatangan]",
-      perihal: subjectVal || "[Perihal Surat]",
-      nama_direktur: signatoryName
+      tanggal: selectedLetter?.letterDate ? formatDateIndo(selectedLetter.letterDate) : getCurrentFormattedDate(),
+      nama_penerima: selectedLetter?.recipient || recipientName || "[Nama Penerima]",
+      alamat: selectedLetter?.recipientInstitution || recipientInst || "[Instansi Penerima]",
+      jabatan: selectedLetter?.signatory || signatoryName || "[Jabatan Penandatangan]",
+      perihal: selectedLetter?.subject || subjectVal || "[Perihal Surat]",
+      nama_direktur: selectedLetter?.signatory || signatoryName
     });
   };
 
@@ -317,6 +349,7 @@ export default function SuratKeluar({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    setSigDataUrl("");
   };
 
   const saveCanvasSignature = () => {
@@ -390,6 +423,8 @@ export default function SuratKeluar({
         setContentVal(htmlContent);
 
         setSignatoryName(data.signatoryRole || "Direktur Utama");
+        setEditingDraft(null);
+        setLetterNumberVal("");
         setIsAiPanelOpen(false);
         setIsAddOpen(true);
         setAiPrompt("");
@@ -428,6 +463,8 @@ export default function SuratKeluar({
         setContentVal(htmlContent);
 
         setSignatoryName(data.signatoryRole || "Direktur Utama");
+        setEditingDraft(null);
+        setLetterNumberVal("");
         
         // Open the Draft Creator form modal immediately with the generated AI draft loaded
         setIsAddOpen(true);
@@ -443,16 +480,88 @@ export default function SuratKeluar({
     }
   };
 
-  // Submit letter Out
+  const resetDraftForm = () => {
+    setEditingDraft(null);
+    setLetterNumberVal("");
+    setRecipientName("");
+    setRecipientInst("");
+    setRecipientEmail("");
+    setRecipientCcEmail("");
+    setTembusanVal("");
+    setSubjectVal("");
+    setContentVal("");
+    setSelectedTpl("");
+    setLetterCategory("Undangan");
+    setLetterDateVal(new Date().toISOString().split("T")[0]);
+    setCityVal(companySetting?.city || "Jakarta");
+    setValidityPeriod("1_YEAR");
+    setCustomValidDate("");
+    setSignatoryName("Ir. Joko Sutrisno, M.T.");
+    setSigDataUrl("");
+    setSigType("Canvas");
+  };
+
+  const openNewDraftModal = () => {
+    resetDraftForm();
+    setIsAddOpen(true);
+  };
+
+  const openEditDraftModal = (letter: LetterOut) => {
+    setEditingDraft(letter);
+    setLetterNumberVal(letter.letterNumber || "");
+    setRecipientName(letter.recipient || "");
+    setRecipientInst(letter.recipientInstitution || "");
+    setRecipientEmail(letter.recipientEmail || "");
+    setRecipientCcEmail(letter.recipientCcEmail || "");
+    setTembusanVal(letter.tembusan || "");
+    setSubjectVal(letter.subject || "");
+    setContentVal(letter.content || "");
+    setSelectedTpl("");
+    setLetterCategory(letter.category || "Undangan");
+    const issueDate = letter.letterDate || new Date().toISOString().split("T")[0];
+    setLetterDateVal(issueDate);
+    setCityVal(letter.city || companySetting?.city || "Jakarta");
+    setSignatoryName(letter.signatory || "Ir. Joko Sutrisno, M.T.");
+    setSigType(letter.signatureType || "Canvas");
+    setSigDataUrl(letter.signatureUrl || "");
+
+    const validUntil = letter.validUntil;
+    if (!validUntil || validUntil === "PERMANEN") {
+      setValidityPeriod("PERMANEN");
+      setCustomValidDate("");
+    } else {
+      const base = new Date(issueDate);
+      const plus6m = new Date(base);
+      plus6m.setMonth(plus6m.getMonth() + 6);
+      const plus1y = new Date(base);
+      plus1y.setFullYear(plus1y.getFullYear() + 1);
+      const plus2y = new Date(base);
+      plus2y.setFullYear(plus2y.getFullYear() + 2);
+
+      if (validUntil === plus6m.toISOString().split("T")[0]) {
+        setValidityPeriod("6_MONTHS");
+        setCustomValidDate("");
+      } else if (validUntil === plus1y.toISOString().split("T")[0]) {
+        setValidityPeriod("1_YEAR");
+        setCustomValidDate("");
+      } else if (validUntil === plus2y.toISOString().split("T")[0]) {
+        setValidityPeriod("2_YEARS");
+        setCustomValidDate("");
+      } else {
+        setValidityPeriod("CUSTOM");
+        setCustomValidDate(validUntil);
+      }
+    }
+
+    setIsAddOpen(true);
+  };
+
+  // Submit letter Out (Create or Update Draft)
   const submitLetterOut = (e: React.FormEvent) => {
     e.preventDefault();
     if (!recipientName || !contentVal) return;
 
-    // Automatic sequence generation code
-    const indexSeq = letters.length;
     const issueDate = letterDateVal || new Date().toISOString().split("T")[0];
-    const letterNoAuto = generateLetterNumber(indexSeq, companySetting, letterCategory, issueDate);
-    const verificationCode = `DOC-${new Date().toISOString().replace(/[-:T]/g, "").substring(0, 8)}-${String(indexSeq + 1).padStart(3, "0")}`;
 
     let validUntilVal = "PERMANEN";
     const today = new Date(issueDate);
@@ -474,6 +583,40 @@ export default function SuratKeluar({
       validUntilVal = "PERMANEN";
     }
 
+    if (editingDraft) {
+      const updatedFields: Partial<LetterOut> = {
+        letterNumber: letterNumberVal.trim() || editingDraft.letterNumber,
+        letterDate: issueDate,
+        city: cityVal.trim() || companySetting?.city || "Jakarta",
+        recipient: recipientName,
+        recipientInstitution: recipientInst || "PT Umum / Klien Resmi",
+        recipientEmail: recipientEmail.trim(),
+        recipientCcEmail: recipientCcEmail.trim(),
+        tembusan: tembusanVal.trim(),
+        subject: subjectVal || "Surat Resmi Korespondensi",
+        content: contentVal,
+        category: letterCategory,
+        signatureEnabled: sigType === "QR" || sigDataUrl !== "",
+        signatureType: sigType,
+        signatureUrl: sigType === "QR" ? "" : sigDataUrl,
+        signatory: signatoryName || "Ir. Joko Sutrisno, M.T.",
+        validUntil: validUntilVal
+      };
+
+      onUpdateLetter(editingDraft.id, updatedFields);
+      if (selectedLetter?.id === editingDraft.id) {
+        setSelectedLetter({ ...editingDraft, ...updatedFields });
+      }
+      resetDraftForm();
+      setIsAddOpen(false);
+      return;
+    }
+
+    // Automatic sequence generation code for new draft
+    const indexSeq = letters.length;
+    const letterNoAuto = generateLetterNumber(indexSeq, companySetting, letterCategory, issueDate);
+    const verificationCode = `DOC-${new Date().toISOString().replace(/[-:T]/g, "").substring(0, 8)}-${String(indexSeq + 1).padStart(3, "0")}`;
+
     const newLetterData: Omit<LetterOut, "id" | "createdAt"> = {
       letterNumber: letterNoAuto,
       letterDate: issueDate,
@@ -492,11 +635,11 @@ export default function SuratKeluar({
       validUntil: validUntilVal
     };
 
-    if (recipientEmail) {
-      newLetterData.recipientEmail = recipientEmail;
+    if (recipientEmail.trim()) {
+      newLetterData.recipientEmail = recipientEmail.trim();
     }
-    if (recipientCcEmail) {
-      newLetterData.recipientCcEmail = recipientCcEmail;
+    if (recipientCcEmail.trim()) {
+      newLetterData.recipientCcEmail = recipientCcEmail.trim();
     }
     if (tembusanVal.trim()) {
       newLetterData.tembusan = tembusanVal.trim();
@@ -508,20 +651,7 @@ export default function SuratKeluar({
 
     onAddLetter(newLetterData);
 
-    // Reset Form fields
-    setRecipientName("");
-    setRecipientInst("");
-    setRecipientEmail("");
-    setRecipientCcEmail("");
-    setTembusanVal("");
-    setSubjectVal("");
-    setContentVal("");
-    setSelectedTpl("");
-    setLetterCategory("Undangan");
-    setLetterDateVal(new Date().toISOString().split("T")[0]);
-    setCityVal(companySetting?.city || "Jakarta");
-    setSigDataUrl("");
-    setSigType("Canvas");
+    resetDraftForm();
     setIsAddOpen(false);
   };
 
@@ -795,10 +925,35 @@ export default function SuratKeluar({
 
     const formattedContent = stripHtml(substituted);
 
+    // Pre-calculate Tembusan items & height so signature + Tembusan stay together on the same page
+    const tembusanItems = (letter.tembusan && letter.tembusan.trim())
+      ? letter.tembusan.split(/\r?\n/).map((item) => item.trim()).filter(Boolean)
+      : [];
+
+    let tembusanBlockHeight = 0;
+    if (tembusanItems.length > 0) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8);
+      const totalTembusanLines = tembusanItems.reduce((acc, item) => {
+        const wrapped = doc.splitTextToSize(item, contentWidth - 4) as string[];
+        return acc + wrapped.length;
+      }, 0);
+      tembusanBlockHeight = 4.2 + totalTembusanLines * 3.6;
+    }
+
+    const maxBottomY = 281;
+    const neededAfterFooterY = tembusanItems.length > 0 ? (42 + tembusanBlockHeight) : 31;
+    const maxFooterY = maxBottomY - neededAfterFooterY;
+
+    // Restore body font before rendering paragraphs
+    doc.setFont("times", "normal");
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+
     // Split letter content by single/double newlines into clean logical paragraphs
     const paragraphs = formattedContent.split(/\n+/).map(p => p.trim()).filter(Boolean);
-    const paragraphGap = 6; // Spacing between distinct paragraphs in mm
-    const footerSafeZoneY = 210; // Reserve bottom section for Signature and QR block (77mm)
+    const paragraphGap = 5.5; // Spacing between distinct paragraphs in mm
+    const footerSafeZoneY = Math.max(165, Math.min(245, maxFooterY - 9));
 
     for (let i = 0; i < paragraphs.length; i++) {
       const pText = paragraphs[i];
@@ -863,15 +1018,19 @@ export default function SuratKeluar({
       }
     }
 
-    // --- 8. QR Code and Signatures Footer Grid ---
-    let footerY = 228;
-    if (bodyY > 238) {
+    // --- 8. QR Code and Signatures Footer Grid (+ Tembusan kept together on same page) ---
+    const lastContentY = paragraphs.length > 0 ? bodyY - paragraphGap : bodyY;
+    const minFooterY = lastContentY + 9;
+    let footerY: number;
+
+    if (minFooterY > maxFooterY) {
+      // Move signature + Tembusan together onto next page so Tembusan is never stranded alone
       doc.addPage();
       currentPage++;
-      let finalHeaderY = drawLetterhead(currentPage);
-      footerY = finalHeaderY + 20; // Render with a nice gap on the next page
+      const finalHeaderY = drawLetterhead(currentPage);
+      footerY = Math.min(finalHeaderY + 14, maxFooterY);
     } else {
-      footerY = Math.max(228, bodyY + 12);
+      footerY = minFooterY;
     }
 
     // A. Clean Vector QR Code Drawing Box
@@ -1021,50 +1180,32 @@ export default function SuratKeluar({
     doc.text("Direktur Utama", signX, footerY + 27.2);
 
     // --- 9. Tembusan Resmi Surat Keluar (jika ada) ---
-    if (letter.tembusan && letter.tembusan.trim()) {
-      const tembusanItems = letter.tembusan
-        .split(/\r?\n/)
-        .map((item) => item.trim())
-        .filter(Boolean);
+    if (tembusanItems.length > 0) {
+      let tembusanY = footerY + 42;
 
-      if (tembusanItems.length > 0) {
-        let tembusanY = footerY + 34;
-        const estimatedLines = tembusanItems.reduce((acc, item) => {
-          const wrapped = doc.splitTextToSize(item, contentWidth - 4);
-          return acc + wrapped.length;
-        }, 0);
-        const estimatedHeight = 6 + estimatedLines * 4;
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text("Tembusan Yth.:", leftMargin, tembusanY);
+      tembusanY += 4.2;
 
-        if (tembusanY + estimatedHeight > 282) {
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(8);
+      doc.setTextColor(51, 65, 85);
+
+      tembusanItems.forEach((item) => {
+        const wrapped = doc.splitTextToSize(item, contentWidth - 4) as string[];
+        if (tembusanY + wrapped.length * 3.6 > maxBottomY) {
           doc.addPage();
           currentPage++;
           tembusanY = drawLetterhead(currentPage) + 10;
+          doc.setFont("helvetica", "normal");
+          doc.setFontSize(8);
+          doc.setTextColor(51, 65, 85);
         }
-
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(8.5);
-        doc.setTextColor(15, 23, 42);
-        doc.text("Tembusan Yth.:", leftMargin, tembusanY);
-        tembusanY += 4.2;
-
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(8);
-        doc.setTextColor(51, 65, 85);
-
-        tembusanItems.forEach((item) => {
-          const wrapped = doc.splitTextToSize(item, contentWidth - 4);
-          if (tembusanY + wrapped.length * 3.8 > 282) {
-            doc.addPage();
-            currentPage++;
-            tembusanY = drawLetterhead(currentPage) + 10;
-            doc.setFont("helvetica", "normal");
-            doc.setFontSize(8);
-            doc.setTextColor(51, 65, 85);
-          }
-          doc.text(wrapped, leftMargin + 2, tembusanY);
-          tembusanY += wrapped.length * 3.8;
-        });
-      }
+        doc.text(wrapped, leftMargin + 2, tembusanY);
+        tembusanY += wrapped.length * 3.6;
+      });
     }
 
     return doc;
@@ -1206,7 +1347,7 @@ export default function SuratKeluar({
               <span>Draf dengan Gemini AI</span>
             </button>
             <button 
-              onClick={() => setIsAddOpen(true)}
+              onClick={openNewDraftModal}
               className="flex items-center space-x-2 bg-blue-600 hover:bg-blue-700 font-semibold text-white px-4 py-2.5 rounded-lg text-sm transition-all shadow-sm cursor-pointer"
               id="btn-buat-surat-keluar"
             >
@@ -1337,7 +1478,24 @@ export default function SuratKeluar({
                 <p className="font-semibold text-slate-800 dark:text-slate-100 text-xs mb-1 line-clamp-1">{l.subject}</p>
                 <div className="flex justify-between items-center text-[10px] text-slate-500 font-mono mt-1">
                   <span>Untuk: {l.recipient}</span>
-                  <span>{l.letterDate}</span>
+                  <div className="flex items-center gap-2">
+                    <span>{l.letterDate}</span>
+                    {l.status === "Draft" && !isViewer && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedLetter(l);
+                          openEditDraftModal(l);
+                        }}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:hover:bg-amber-950/70 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/50 font-sans font-bold text-[10px] cursor-pointer transition-colors"
+                        title="Edit kembali draft surat ini"
+                      >
+                        <Edit3 className="h-2.5 w-2.5" />
+                        <span>Edit</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             ))}
@@ -1366,6 +1524,20 @@ export default function SuratKeluar({
                   </div>
 
                   <div className="flex flex-wrap gap-2 w-full md:w-auto">
+                    {/* EDIT DRAFT trigger */}
+                    {selectedLetter.status === "Draft" && (
+                      <button
+                        type="button"
+                        onClick={() => openEditDraftModal(selectedLetter)}
+                        className="flex-1 md:flex-none flex items-center justify-center space-x-1.5 bg-amber-500 hover:bg-amber-600 text-white font-semibold py-1.5 px-3 rounded text-xs transition-all cursor-pointer shadow-sm"
+                        id="btn-edit-draft"
+                        title="Edit kembali isi, penerima, tembusan, atau metadata draft ini"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        <span>Edit Draft</span>
+                      </button>
+                    )}
+
                     {/* MANAGER approval trigger */}
                     {selectedLetter.status === "Draft" && canMngrApproval && (
                       <button 
@@ -1616,7 +1788,7 @@ export default function SuratKeluar({
 
                 {/* Core contents structured paragraph rendering */}
                 <div 
-                  className="text-xs text-slate-850 leading-relaxed mb-8 min-h-[160px] font-sans rich-text-preview"
+                  className="text-xs text-slate-850 leading-relaxed mb-6 font-sans rich-text-preview"
                   dangerouslySetInnerHTML={{ __html: getSubstitutedContent(selectedLetter.content) }}
                 />
 
@@ -1681,7 +1853,7 @@ export default function SuratKeluar({
 
                 {/* Tembusan Surat (Kop Preview) */}
                 {selectedLetter.tembusan && selectedLetter.tembusan.trim() && (
-                  <div className="mt-6 pt-4 border-t border-dashed border-slate-200 text-[11px] font-sans text-slate-700 leading-relaxed">
+                  <div className="mt-10 pt-5 border-t border-dashed border-slate-200 text-[11px] font-sans text-slate-700 leading-relaxed">
                     <p className="font-bold text-slate-900 mb-1">Tembusan Yth.:</p>
                     <div className="pl-2 space-y-0.5">
                       {selectedLetter.tembusan
@@ -1706,13 +1878,16 @@ export default function SuratKeluar({
         </div>
       </div>
 
-      {/* MODAL: Draft Konsep Surat Baru */}
+      {/* MODAL: Draft Konsep Surat Baru / Edit Draft */}
       {isAddOpen && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex justify-center items-center z-50 p-4 overflow-y-auto">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl w-full max-w-3xl overflow-hidden animate-in fade-in zoom-in-95 duration-200 flex flex-col max-h-[90vh]">
-            <div className="p-4 bg-blue-600 text-white font-bold text-base flex justify-between items-center shrink-0">
-              <span>Konsep & Draf Surat Keluar Baru</span>
-              <button onClick={() => setIsAddOpen(false)} className="text-white/80 hover:text-white"><X className="h-5 w-5" /></button>
+            <div className={`p-4 ${editingDraft ? "bg-amber-600" : "bg-blue-600"} text-white font-bold text-base flex justify-between items-center shrink-0`}>
+              <span className="flex items-center space-x-2">
+                {editingDraft && <Edit3 className="h-4 w-4" />}
+                <span>{editingDraft ? "Edit Konsep & Draf Surat Keluar" : "Konsep & Draf Surat Keluar Baru"}</span>
+              </span>
+              <button type="button" onClick={() => { resetDraftForm(); setIsAddOpen(false); }} className="text-white/80 hover:text-white cursor-pointer"><X className="h-5 w-5" /></button>
             </div>
 
             <form onSubmit={submitLetterOut} className="p-6 space-y-4 text-xs md:text-sm overflow-y-auto flex-1">
@@ -1831,20 +2006,49 @@ export default function SuratKeluar({
                 </div>
               </div>
 
-              {/* Dynamic live letter number preview */}
+              {/* Dynamic live letter number preview / editable in edit mode */}
               <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-150 dark:border-slate-850 p-3.5 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div>
-                  <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-widest block">Format Nomor Surat Otomatis Live (Sesuai Tanggal & Bulan):</span>
-                  <span className="font-mono text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 mt-1 block">
-                    {generateLetterNumber(letters.length, companySetting, letterCategory, letterDateVal)}
-                  </span>
-                </div>
-                <div className="shrink-0 flex items-center space-x-1.5 self-start sm:self-center">
-                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-                  <span className="text-[10px] font-bold uppercase py-0.5 px-2 bg-blue-50/50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 rounded border border-blue-100 dark:border-blue-900/40">
-                    {letterDateVal ? new Date(letterDateVal).toLocaleDateString("id-ID", { month: "long", year: "numeric" }) : "Live Date"}
-                  </span>
-                </div>
+                {editingDraft ? (
+                  <div className="flex-1 space-y-1.5">
+                    <span className="text-[10px] font-bold text-amber-600 dark:text-amber-400 uppercase tracking-widest block">Nomor Surat Draft (Dapat Diedit / Generate Ulang):</span>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        type="text"
+                        value={letterNumberVal}
+                        onChange={(e) => setLetterNumberVal(e.target.value)}
+                        className="flex-1 p-2 border border-slate-200 dark:border-slate-800 rounded bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 font-mono text-xs sm:text-sm font-bold"
+                        placeholder="Nomor surat resmi..."
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const idx = Math.max(0, letters.findIndex((l) => l.id === editingDraft.id));
+                          setLetterNumberVal(generateLetterNumber(idx, companySetting, letterCategory, letterDateVal));
+                        }}
+                        className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                        title="Sesuaikan nomor surat mengikuti kategori & tanggal terbaru"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        <span>Generate Ulang</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 uppercase tracking-widest block">Format Nomor Surat Otomatis Live (Sesuai Tanggal & Bulan):</span>
+                      <span className="font-mono text-xs sm:text-sm font-bold text-slate-800 dark:text-slate-100 mt-1 block">
+                        {generateLetterNumber(letters.length, companySetting, letterCategory, letterDateVal)}
+                      </span>
+                    </div>
+                    <div className="shrink-0 flex items-center space-x-1.5 self-start sm:self-center">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                      <span className="text-[10px] font-bold uppercase py-0.5 px-2 bg-blue-50/50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 rounded border border-blue-100 dark:border-blue-900/40">
+                        {letterDateVal ? new Date(letterDateVal).toLocaleDateString("id-ID", { month: "long", year: "numeric" }) : "Live Date"}
+                      </span>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2071,16 +2275,16 @@ export default function SuratKeluar({
               <div className="flex justify-end space-x-2 pt-4 border-t border-slate-100 dark:border-slate-800">
                 <button 
                   type="button" 
-                  onClick={() => setIsAddOpen(false)}
-                  className="px-4 py-2 border border-slate-200 dark:border-slate-850 text-slate-600 dark:text-slate-400 rounded hover:bg-slate-100"
+                  onClick={() => { resetDraftForm(); setIsAddOpen(false); }}
+                  className="px-4 py-2 border border-slate-200 dark:border-slate-850 text-slate-600 dark:text-slate-400 rounded hover:bg-slate-100 cursor-pointer"
                 >
                   Batalkan
                 </button>
                 <button 
                   type="submit"
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded font-bold"
+                  className={`px-4 py-2 ${editingDraft ? "bg-amber-600 hover:bg-amber-700" : "bg-blue-600 hover:bg-blue-700"} text-white rounded font-bold cursor-pointer`}
                 >
-                  Simpan Konsep (Draft)
+                  {editingDraft ? "Simpan Perubahan Draft" : "Simpan Konsep (Draft)"}
                 </button>
               </div>
             </form>
@@ -2941,7 +3145,7 @@ export default function SuratKeluar({
 
                     {/* Core contents structured paragraph rendering */}
                     <div 
-                      className="text-xs sm:text-sm text-slate-800 leading-relaxed mb-8 min-h-[220px] font-sans rich-text-preview text-justify space-y-4"
+                      className="text-xs sm:text-sm text-slate-800 leading-relaxed mb-6 font-sans rich-text-preview text-justify space-y-4"
                       dangerouslySetInnerHTML={{ __html: getSubstitutedContent(selectedLetter.content) }}
                     />
 
@@ -3008,7 +3212,7 @@ export default function SuratKeluar({
 
                     {/* Tembusan Surat (Print Preview A4) */}
                     {selectedLetter.tembusan && selectedLetter.tembusan.trim() && (
-                      <div className="mt-6 pt-4 border-t border-dashed border-slate-200 text-xs font-sans text-slate-700 leading-relaxed">
+                      <div className="mt-10 pt-5 border-t border-dashed border-slate-200 text-xs font-sans text-slate-700 leading-relaxed">
                         <p className="font-bold text-slate-900 mb-1">Tembusan Yth.:</p>
                         <div className="pl-2 space-y-0.5">
                           {selectedLetter.tembusan

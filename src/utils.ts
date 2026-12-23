@@ -1,4 +1,5 @@
 import QRCode from "qrcode";
+import type { jsPDF } from "jspdf";
 import { LetterIn, LetterOut, Memo, Meeting, CompanySetting, AuditLog, Disposition } from "./types";
 import { DEFAULT_LOGO_BASE64 } from "./assets/logoBase64";
 
@@ -580,4 +581,574 @@ export function sanitizeForFirestore<T>(obj: T): T {
   }
   return cleaned as T;
 }
+
+export interface PdfTableCell {
+  text: string;
+  isHeader: boolean;
+  isBold: boolean;
+  colspan: number;
+  rowspan: number;
+  align: "left" | "center" | "right";
+}
+
+export interface PdfTableRow {
+  cells: PdfTableCell[];
+  isHeaderRow: boolean;
+}
+
+export type PdfContentBlock =
+  | { type: "paragraph"; text: string; isHeading?: boolean }
+  | { type: "table"; rows: PdfTableRow[] };
+
+const IGNORED_HTML_TAGS = new Set(["SCRIPT", "STYLE", "META", "LINK", "TITLE", "COLGROUP", "COL", "NOSCRIPT"]);
+
+function extractCleanTextFromNode(node: Node): string {
+  if (node.nodeType === 3) {
+    return (node.textContent || "").replace(/\u00a0/g, " ").replace(/&nbsp;/gi, " ");
+  }
+  if (node.nodeType !== 1) return "";
+  const el = node as HTMLElement;
+  const tag = el.tagName.toUpperCase();
+  if (IGNORED_HTML_TAGS.has(tag)) return "";
+  if (tag === "BR") return "\n";
+  if (tag === "LI") {
+    const inner = Array.from(el.childNodes).map(extractCleanTextFromNode).join("");
+    return `• ${inner.trim()}\n`;
+  }
+  const inner = Array.from(el.childNodes).map(extractCleanTextFromNode).join("");
+  if (["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "TR"].includes(tag)) {
+    return `${inner}\n`;
+  }
+  return inner;
+}
+
+function detectCellAlign(el: HTMLElement): "left" | "center" | "right" {
+  const styleAlign = (el.style?.textAlign || "").toLowerCase();
+  const attrAlign = (el.getAttribute("align") || "").toLowerCase();
+  const cls = (el.getAttribute("class") || "").toLowerCase();
+  const combined = `${styleAlign} ${attrAlign}`;
+  if (combined.includes("center") || cls.includes("text-center")) return "center";
+  if (combined.includes("right") || cls.includes("text-right")) return "right";
+  return "left";
+}
+
+function isCellBold(el: HTMLElement, isHeader: boolean, cleanText: string): boolean {
+  if (isHeader) return true;
+  const fw = (el.style?.fontWeight || "").toLowerCase();
+  if (fw === "bold" || (parseInt(fw, 10) || 0) >= 600) return true;
+  const cls = (el.getAttribute("class") || "").toLowerCase();
+  if (cls.includes("font-bold") || cls.includes("font-semibold") || cls.includes("font-extrabold")) return true;
+  const trimmed = cleanText.trim();
+  if (!trimmed) return false;
+  const boldEls = el.querySelectorAll("strong, b");
+  if (boldEls.length > 0) {
+    const boldLen = Array.from(boldEls).reduce((acc, b) => acc + (b.textContent || "").trim().length, 0);
+    if (boldLen >= trimmed.length * 0.9) return true;
+  }
+  return false;
+}
+
+function parseTableElement(tableEl: HTMLTableElement): PdfTableRow[] {
+  const rows: PdfTableRow[] = [];
+
+  const collectRows = (parent: Element, inThead: boolean) => {
+    Array.from(parent.children).forEach((child) => {
+      const tag = child.tagName.toUpperCase();
+      if (tag === "THEAD") {
+        collectRows(child, true);
+      } else if (tag === "TBODY" || tag === "TFOOT") {
+        collectRows(child, false);
+      } else if (tag === "TR") {
+        const cellEls = Array.from(child.children).filter((c) => {
+          const ct = c.tagName.toUpperCase();
+          return ct === "TD" || ct === "TH";
+        }) as HTMLElement[];
+
+        if (cellEls.length === 0) return;
+
+        const cells: PdfTableCell[] = cellEls.map((cellEl) => {
+          const isHeader = inThead || cellEl.tagName.toUpperCase() === "TH";
+          const rawText = extractCleanTextFromNode(cellEl);
+          const cleanText = rawText
+            .split("\n")
+            .map((line) => line.replace(/[ \t]+/g, " ").trim())
+            .filter((line, idx, arr) => line.length > 0 || (idx > 0 && idx < arr.length - 1))
+            .join("\n")
+            .trim();
+
+          return {
+            text: cleanText,
+            isHeader,
+            isBold: isCellBold(cellEl, isHeader, cleanText),
+            colspan: Math.max(1, parseInt(cellEl.getAttribute("colspan") || "1", 10) || 1),
+            rowspan: Math.max(1, parseInt(cellEl.getAttribute("rowspan") || "1", 10) || 1),
+            align: detectCellAlign(cellEl)
+          };
+        });
+
+        rows.push({
+          cells,
+          isHeaderRow: inThead || cells.every((c) => c.isHeader)
+        });
+      }
+    });
+  };
+
+  collectRows(tableEl, false);
+  return rows;
+}
+
+/**
+ * Parses rich HTML content (or plain text) into ordered paragraphs and structured tables
+ * so PDF exports and previews faithfully preserve table structure and cell contents.
+ */
+export function parseHtmlToPdfBlocks(rawHtml: string): PdfContentBlock[] {
+  if (!rawHtml) return [];
+  const normalized = rawHtml.replace(/\u00a0/g, " ");
+
+  if (!/<[a-z][\s\S]*>/i.test(normalized) || typeof DOMParser === "undefined") {
+    return normalized
+      .replace(/&nbsp;/gi, " ")
+      .split(/\n+/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((text) => ({ type: "paragraph", text }));
+  }
+
+  const parser = new DOMParser();
+  const parsedDoc = parser.parseFromString(normalized, "text/html");
+  const blocks: PdfContentBlock[] = [];
+  let inlineBuffer = "";
+
+  const flushInline = () => {
+    const cleaned = inlineBuffer
+      .replace(/&nbsp;/gi, " ")
+      .split(/\n+/)
+      .map((line) => line.replace(/[ \t]+/g, " ").trim())
+      .filter(Boolean);
+    cleaned.forEach((text) => blocks.push({ type: "paragraph", text }));
+    inlineBuffer = "";
+  };
+
+  const walkNodes = (nodes: NodeListOf<ChildNode> | ChildNode[]) => {
+    Array.from(nodes).forEach((node) => {
+      if (node.nodeType === 3) {
+        inlineBuffer += (node.textContent || "").replace(/\u00a0/g, " ");
+        return;
+      }
+      if (node.nodeType !== 1) return;
+
+      const el = node as HTMLElement;
+      const tag = el.tagName.toUpperCase();
+
+      if (IGNORED_HTML_TAGS.has(tag)) return;
+      if (el.classList?.contains("page-break-element")) return;
+
+      if (tag === "BR") {
+        inlineBuffer += "\n";
+        return;
+      }
+
+      if (tag === "HR") {
+        flushInline();
+        return;
+      }
+
+      if (tag === "TABLE") {
+        flushInline();
+        const rows = parseTableElement(el as HTMLTableElement);
+        if (rows.length > 0) {
+          blocks.push({ type: "table", rows });
+        }
+        return;
+      }
+
+      if (tag === "UL" || tag === "OL") {
+        flushInline();
+        const isOrdered = tag === "OL";
+        let itemIndex = 1;
+        Array.from(el.children).forEach((child) => {
+          if (child.tagName.toUpperCase() !== "LI") return;
+          const liEl = child as HTMLElement;
+          if (liEl.querySelector("table")) {
+            walkNodes(liEl.childNodes);
+            flushInline();
+          } else {
+            const text = extractCleanTextFromNode(liEl)
+              .replace(/^•\s*/, "")
+              .replace(/[ \t]+/g, " ")
+              .trim();
+            if (text) {
+              const prefix = isOrdered ? `${itemIndex}. ` : "• ";
+              blocks.push({ type: "paragraph", text: `${prefix}${text}` });
+              itemIndex++;
+            }
+          }
+        });
+        return;
+      }
+
+      const isBlock = ["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUOTE", "SECTION", "ARTICLE", "HEADER", "FOOTER", "PRE"].includes(tag);
+      if (isBlock) {
+        flushInline();
+        if (el.querySelector("table, ul, ol")) {
+          walkNodes(el.childNodes);
+          flushInline();
+        } else {
+          const isHeading = /^H[1-6]$/.test(tag);
+          const rawText = extractCleanTextFromNode(el);
+          const lines = rawText
+            .split(/\n+/)
+            .map((line) => line.replace(/[ \t]+/g, " ").trim())
+            .filter(Boolean);
+          lines.forEach((text) => blocks.push({ type: "paragraph", text, isHeading }));
+        }
+        return;
+      }
+
+      if (el.querySelector("table, ul, ol")) {
+        flushInline();
+        walkNodes(el.childNodes);
+        flushInline();
+      } else {
+        inlineBuffer += extractCleanTextFromNode(el);
+      }
+    });
+  };
+
+  walkNodes(parsedDoc.body.childNodes);
+  flushInline();
+
+  return blocks;
+}
+
+interface PlacedTableCell {
+  cell: PdfTableCell;
+  row: number;
+  col: number;
+  colspan: number;
+  rowspan: number;
+}
+
+/**
+ * Renders rich HTML (including multi-column tables, lists, headings, and paragraphs)
+ * directly onto a jsPDF document with automatic page breaks and repeated table headers.
+ */
+export function renderHtmlContentToPDF(
+  doc: jsPDF,
+  htmlContent: string,
+  options: {
+    startY: number;
+    currentPage: number;
+    leftMargin: number;
+    contentWidth: number;
+    pageLimitY?: number;
+    paragraphGap?: number;
+    drawLetterhead: (pageNumber: number) => number;
+  }
+): { y: number; lastContentY: number; currentPage: number; hasContent: boolean } {
+  const {
+    startY,
+    leftMargin,
+    contentWidth,
+    pageLimitY = 262,
+    paragraphGap = 5.5,
+    drawLetterhead
+  } = options;
+
+  let bodyY = startY;
+  let lastContentY = startY;
+  let currentPage = options.currentPage;
+
+  const blocks = parseHtmlToPdfBlocks(htmlContent);
+  if (blocks.length === 0) {
+    return { y: bodyY, lastContentY, currentPage, hasContent: false };
+  }
+
+  const restoreBodyFont = () => {
+    doc.setFont("times", "normal");
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+  };
+
+  const startNewPage = () => {
+    doc.addPage();
+    currentPage++;
+    bodyY = drawLetterhead(currentPage) + 12;
+  };
+
+  restoreBodyFont();
+
+  for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+    const block = blocks[bIdx];
+
+    if (block.type === "paragraph") {
+      if (block.isHeading) {
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(11);
+        doc.setTextColor(15, 23, 42);
+      } else {
+        restoreBodyFont();
+      }
+
+      const lineH = block.isHeading ? 5.5 : 5.25;
+      const wrappedLines = doc.splitTextToSize(block.text, contentWidth) as string[];
+      const pHeight = wrappedLines.length * lineH;
+
+      if (bodyY + pHeight <= pageLimitY) {
+        doc.text(wrappedLines, leftMargin, bodyY, {
+          align: block.isHeading ? "left" : "justify",
+          maxWidth: contentWidth,
+          lineHeightFactor: 1.35
+        });
+        lastContentY = bodyY + pHeight;
+        bodyY = lastContentY + paragraphGap;
+      } else {
+        const availableHeight = pageLimitY - bodyY;
+        const linesThatFit = Math.floor(availableHeight / lineH);
+
+        if (linesThatFit >= 2 && linesThatFit < wrappedLines.length) {
+          const firstPart = wrappedLines.slice(0, linesThatFit);
+          const secondPart = wrappedLines.slice(linesThatFit);
+
+          doc.text(firstPart, leftMargin, bodyY, {
+            align: block.isHeading ? "left" : "justify",
+            maxWidth: contentWidth,
+            lineHeightFactor: 1.35
+          });
+
+          startNewPage();
+          if (block.isHeading) {
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(11);
+            doc.setTextColor(15, 23, 42);
+          } else {
+            restoreBodyFont();
+          }
+
+          doc.text(secondPart, leftMargin, bodyY, {
+            align: block.isHeading ? "left" : "justify",
+            maxWidth: contentWidth,
+            lineHeightFactor: 1.35
+          });
+          lastContentY = bodyY + secondPart.length * lineH;
+          bodyY = lastContentY + paragraphGap;
+        } else {
+          startNewPage();
+          if (block.isHeading) {
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(11);
+            doc.setTextColor(15, 23, 42);
+          } else {
+            restoreBodyFont();
+          }
+
+          doc.text(wrappedLines, leftMargin, bodyY, {
+            align: block.isHeading ? "left" : "justify",
+            maxWidth: contentWidth,
+            lineHeightFactor: 1.35
+          });
+          lastContentY = bodyY + pHeight;
+          bodyY = lastContentY + paragraphGap;
+        }
+      }
+    } else if (block.type === "table" && block.rows.length > 0) {
+      // Build 2D occupancy map to handle colspan & rowspan accurately
+      const occupied = new Set<string>();
+      const placedCells: PlacedTableCell[] = [];
+      let numCols = 0;
+
+      block.rows.forEach((row, rIdx) => {
+        let cIdx = 0;
+        row.cells.forEach((cell) => {
+          while (occupied.has(`${rIdx},${cIdx}`)) {
+            cIdx++;
+          }
+          const spanC = Math.max(1, cell.colspan);
+          const spanR = Math.max(1, Math.min(cell.rowspan, block.rows.length - rIdx));
+          placedCells.push({ cell, row: rIdx, col: cIdx, colspan: spanC, rowspan: spanR });
+          for (let dr = 0; dr < spanR; dr++) {
+            for (let dc = 0; dc < spanC; dc++) {
+              occupied.add(`${rIdx + dr},${cIdx + dc}`);
+            }
+          }
+          cIdx += spanC;
+          if (cIdx > numCols) numCols = cIdx;
+        });
+      });
+
+      if (numCols === 0) continue;
+
+      const fontSize = numCols <= 5 ? 9 : numCols <= 7 ? 8 : 7;
+      const lineH = fontSize === 9 ? 4.0 : fontSize === 8 ? 3.6 : 3.2;
+      const padX = fontSize === 9 ? 2.4 : fontSize === 8 ? 1.8 : 1.4;
+      const padY = fontSize === 9 ? 2.0 : 1.6;
+      const minRowHeight = lineH + padY * 2;
+
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(fontSize);
+
+      // Compute balanced column widths proportional to content length
+      const minColW = Math.min(18, contentWidth / numCols);
+      const naturalWidths = new Array<number>(numCols).fill(minColW);
+
+      placedCells.forEach(({ cell, col, colspan }) => {
+        if (colspan !== 1) return;
+        doc.setFont("helvetica", cell.isBold ? "bold" : "normal");
+        doc.setFontSize(fontSize);
+        const lines = cell.text ? cell.text.split("\n") : [""];
+        const maxLineW = lines.reduce((m, line) => Math.max(m, doc.getTextWidth(line)), 0);
+        const desired = Math.min(contentWidth * 0.6, Math.max(minColW, maxLineW + padX * 2 + 2));
+        if (desired > naturalWidths[col]) {
+          naturalWidths[col] = desired;
+        }
+      });
+
+      const totalNatural = naturalWidths.reduce((a, b) => a + b, 0);
+      const colWidths = naturalWidths.map((w) => (w / totalNatural) * contentWidth);
+
+      const getColX = (colIndex: number) => {
+        let x = leftMargin;
+        for (let i = 0; i < colIndex; i++) x += colWidths[i];
+        return x;
+      };
+
+      const getSpanWidth = (colIndex: number, colspan: number) => {
+        let w = 0;
+        for (let i = colIndex; i < Math.min(colIndex + colspan, numCols); i++) {
+          w += colWidths[i];
+        }
+        return w;
+      };
+
+      // Pre-wrap text and calculate exact row heights
+      const wrappedMap = new Map<PlacedTableCell, string[]>();
+      const rowHeights = new Array<number>(block.rows.length).fill(minRowHeight);
+
+      placedCells.forEach((placed) => {
+        doc.setFont("helvetica", placed.cell.isBold ? "bold" : "normal");
+        doc.setFontSize(fontSize);
+        const cellW = Math.max(6, getSpanWidth(placed.col, placed.colspan) - padX * 2);
+        const rawLines = placed.cell.text ? placed.cell.text.split("\n") : [""];
+        const lines: string[] = [];
+        rawLines.forEach((rl) => {
+          if (!rl) {
+            lines.push("");
+          } else {
+            const split = doc.splitTextToSize(rl, cellW) as string[];
+            lines.push(...split);
+          }
+        });
+        if (lines.length === 0) lines.push("");
+        wrappedMap.set(placed, lines);
+
+        const neededH = Math.max(minRowHeight, lines.length * lineH + padY * 2);
+        if (placed.rowspan === 1 && neededH > rowHeights[placed.row]) {
+          rowHeights[placed.row] = neededH;
+        }
+      });
+
+      // Ensure rowspan cells fit vertically across their spanned rows
+      placedCells.forEach((placed) => {
+        if (placed.rowspan <= 1) return;
+        const lines = wrappedMap.get(placed) || [""];
+        const neededH = Math.max(minRowHeight, lines.length * lineH + padY * 2);
+        let spanH = 0;
+        for (let dr = 0; dr < placed.rowspan; dr++) {
+          spanH += rowHeights[placed.row + dr];
+        }
+        if (neededH > spanH) {
+          rowHeights[placed.row + placed.rowspan - 1] += neededH - spanH;
+        }
+      });
+
+      const drawSingleCell = (placed: PlacedTableCell, cellY: number, cellH: number) => {
+        const cellX = getColX(placed.col);
+        const cellW = getSpanWidth(placed.col, placed.colspan);
+        const isHeader = placed.cell.isHeader;
+
+        // Background fill
+        if (isHeader) {
+          doc.setFillColor(241, 245, 249);
+          doc.rect(cellX, cellY, cellW, cellH, "F");
+        } else {
+          doc.setFillColor(255, 255, 255);
+          doc.rect(cellX, cellY, cellW, cellH, "F");
+        }
+
+        // Crisp border
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.25);
+        doc.rect(cellX, cellY, cellW, cellH, "S");
+
+        // Cell text
+        const lines = wrappedMap.get(placed) || [""];
+        doc.setFont("helvetica", placed.cell.isBold ? "bold" : "normal");
+        doc.setFontSize(fontSize);
+        doc.setTextColor(15, 23, 42);
+
+        const textHeight = lines.length * lineH;
+        const startTextY = cellY + Math.max(padY, (cellH - textHeight) / 2) + lineH * 0.72;
+
+        lines.forEach((line, lIdx) => {
+          if (!line) return;
+          const drawY = startTextY + lIdx * lineH;
+          if (placed.cell.align === "center") {
+            doc.text(line, cellX + cellW / 2, drawY, { align: "center" });
+          } else if (placed.cell.align === "right") {
+            doc.text(line, cellX + cellW - padX, drawY, { align: "right" });
+          } else {
+            doc.text(line, cellX + padX, drawY, { align: "left" });
+          }
+        });
+      };
+
+      const drawRowAt = (rowIdx: number, yPos: number) => {
+        const rH = rowHeights[rowIdx];
+        placedCells
+          .filter((p) => p.row === rowIdx)
+          .forEach((placed) => {
+            let drawH = rH;
+            if (placed.rowspan > 1) {
+              drawH = 0;
+              for (let dr = 0; dr < placed.rowspan; dr++) {
+                drawH += rowHeights[rowIdx + dr];
+              }
+            }
+            drawSingleCell(placed, yPos, drawH);
+          });
+      };
+
+      // Small top margin before table
+      bodyY += 1.5;
+
+      const hasExplicitHeader = block.rows[0]?.isHeaderRow;
+      const firstTwoRowsH = rowHeights[0] + (hasExplicitHeader && rowHeights.length > 1 ? rowHeights[1] : 0);
+      if (bodyY + firstTwoRowsH > pageLimitY) {
+        startNewPage();
+      }
+
+      for (let rIdx = 0; rIdx < block.rows.length; rIdx++) {
+        const rH = rowHeights[rIdx];
+        if (bodyY + rH > pageLimitY) {
+          startNewPage();
+          if (hasExplicitHeader && rIdx > 0) {
+            drawRowAt(0, bodyY);
+            bodyY += rowHeights[0];
+          }
+        }
+        drawRowAt(rIdx, bodyY);
+        bodyY += rH;
+      }
+
+      lastContentY = bodyY;
+      bodyY = lastContentY + paragraphGap + 1.5;
+      restoreBodyFont();
+    }
+  }
+
+  restoreBodyFont();
+  return { y: bodyY, lastContentY, currentPage, hasContent: true };
+}
+
 

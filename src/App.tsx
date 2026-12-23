@@ -17,7 +17,7 @@ import {
   seedLettersIn, seedLettersOut, seedDispositions, 
   seedMemos, seedMeetings, seedAuditLogs,
   generateVerificationQR, downloadVerificationQRPNG, generateVerificationQRDataURL,
-  sanitizeForFirestore
+  sanitizeForFirestore, renderHtmlContentToPDF, parseHtmlToPdfBlocks
 } from "./utils";
 
 import Dashboard from "./components/Dashboard";
@@ -535,37 +535,19 @@ export default function App() {
       const neededAfterFooterY = tembusanItems.length > 0 ? (42 + tembusanBlockHeight) : 31;
       const maxFooterY = maxBottomY - neededAfterFooterY;
 
-      doc.setFont("times", "normal");
-      doc.setFontSize(11);
-      doc.setTextColor(15, 23, 42);
+      const rendered = renderHtmlContentToPDF(doc, rawContent, {
+        startY: bodyY,
+        currentPage,
+        leftMargin,
+        contentWidth,
+        pageLimitY: 262,
+        paragraphGap: 5.5,
+        drawLetterhead
+      });
+      bodyY = rendered.y;
+      currentPage = rendered.currentPage;
 
-      const paragraphs = rawContent.split(/\n+/).map((p: string) => p.trim()).filter(Boolean);
-      const paragraphGap = 5.5;
-      const footerSafeZoneY = Math.max(165, Math.min(245, maxFooterY - 9));
-
-      for (let i = 0; i < paragraphs.length; i++) {
-        const pText = paragraphs[i];
-        const pWrappedLines = doc.splitTextToSize(pText, contentWidth);
-        const pHeight = pWrappedLines.length * 5.2;
-
-        if (bodyY + pHeight > (currentPage === 1 ? footerSafeZoneY : 245)) {
-          doc.addPage();
-          currentPage++;
-          bodyY = drawLetterhead(currentPage) + 12;
-          doc.setFont("times", "normal");
-          doc.setFontSize(11);
-          doc.setTextColor(15, 23, 42);
-        }
-
-        doc.text(pText, leftMargin, bodyY, {
-          align: "justify",
-          maxWidth: contentWidth,
-          lineHeightFactor: 1.35
-        });
-        bodyY += pHeight + paragraphGap;
-      }
-
-      const lastContentY = paragraphs.length > 0 ? bodyY - paragraphGap : bodyY;
+      const lastContentY = rendered.hasContent ? rendered.lastContentY : bodyY;
       const minFooterY = lastContentY + 9;
       let footerY: number;
 
@@ -2357,8 +2339,53 @@ Sistem Otomatis e-Office FORSDIG`;
                 ) : (
                   <div className="border-t border-slate-100 dark:border-slate-800 pt-5 space-y-3">
                     <span className="block text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Isi Surat Keluar</span>
-                    <div className="bg-slate-50 dark:bg-slate-950/40 p-4 rounded-xl border border-slate-150 dark:border-slate-850 font-serif whitespace-pre-wrap leading-relaxed text-slate-800 dark:text-slate-300 max-h-[220px] overflow-y-auto">
-                      {selectedSearchLetter.letter.content}
+                    <div className="bg-slate-50 dark:bg-slate-950/40 p-4 rounded-xl border border-slate-150 dark:border-slate-850 font-sans leading-relaxed text-slate-800 dark:text-slate-300 max-h-[260px] overflow-y-auto space-y-2 text-xs">
+                      {parseHtmlToPdfBlocks(selectedSearchLetter.letter.content || "").map((block, bIdx) =>
+                        block.type === "paragraph" ? (
+                          <p
+                            key={bIdx}
+                            className={block.isHeading ? "font-bold text-slate-900 dark:text-white" : "whitespace-pre-wrap"}
+                          >
+                            {block.text}
+                          </p>
+                        ) : (
+                          <div key={bIdx} className="overflow-x-auto my-2">
+                            <table className="w-full border-collapse border border-slate-300 dark:border-slate-700 text-[11px]">
+                              <tbody>
+                                {block.rows.map((row, rIdx) => (
+                                  <tr key={rIdx}>
+                                    {row.cells.map((cell, cIdx) => {
+                                      const Tag = cell.isHeader ? "th" : "td";
+                                      return (
+                                        <Tag
+                                          key={cIdx}
+                                          colSpan={cell.colspan}
+                                          rowSpan={cell.rowspan}
+                                          className={`border border-slate-300 dark:border-slate-700 px-2 py-1.5 align-top ${
+                                            cell.isHeader
+                                              ? "bg-slate-100 dark:bg-slate-800 font-bold text-slate-900 dark:text-white"
+                                              : cell.isBold
+                                              ? "font-bold"
+                                              : ""
+                                          } ${
+                                            cell.align === "center"
+                                              ? "text-center"
+                                              : cell.align === "right"
+                                              ? "text-right"
+                                              : "text-left"
+                                          }`}
+                                        >
+                                          <span className="whitespace-pre-line">{cell.text}</span>
+                                        </Tag>
+                                      );
+                                    })}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )
+                      )}
                     </div>
 
                     {/* Signature Preview */}

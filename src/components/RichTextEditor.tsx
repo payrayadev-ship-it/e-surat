@@ -192,7 +192,7 @@ export default function RichTextEditor({ value, onChange, placeholder, onAiDraft
 
   // Insert Table Action
   const handleInsertTable = () => {
-    let tableHtml = `<table class="border-collapse w-full border border-slate-350 my-4 text-xs font-sans"><tbody>`;
+    let tableHtml = `<table class="border-collapse w-full border border-slate-300 my-4 text-xs font-sans"><tbody>`;
     for (let r = 0; r < tableRows; r++) {
       tableHtml += "<tr>";
       for (let c = 0; c < tableCols; c++) {

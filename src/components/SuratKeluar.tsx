@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { Plus, Search, FileText, Bot, Send, Check, ShieldCheck, Signature, Sparkles, Printer, UserCheck, Eye, RefreshCw, X, Edit3, QrCode, Award, ShieldAlert, CheckCircle2, Download, LayoutTemplate, Link, AlertTriangle, Calendar } from "lucide-react";
 import { LetterOut, UserRole, UserProfile, CompanySetting } from "../types";
-import { generateLetterNumber, injectTemplateVariables, generateVerificationQR, downloadVerificationQRPNG, generateVerificationQRDataURL, getDocumentValidityStatus } from "../utils";
+import { generateLetterNumber, injectTemplateVariables, generateVerificationQR, downloadVerificationQRPNG, generateVerificationQRDataURL, getDocumentValidityStatus, renderHtmlContentToPDF } from "../utils";
 import { jsPDF } from "jspdf";
 import RichTextEditor from "./RichTextEditor";
 import FgiLogo from "./FgiLogo";
@@ -895,24 +895,7 @@ export default function SuratKeluar({
     doc.setFontSize(11);
     doc.setTextColor(15, 23, 42); // Crisp deep charcoal body text (less harsh than pure black)
 
-    // Helper to strip HTML tags from rich editor string
-    const stripHtml = (htmlStr: string): string => {
-      if (!htmlStr) return "";
-      const withBreaks = htmlStr
-        .replace(/<br\s*\/?>/gi, "\n")
-        .replace(/<\/p>/gi, "\n")
-        .replace(/<\/div>/gi, "\n")
-        .replace(/<\/li>/gi, "\n")
-        .replace(/<li>/gi, "• ");
-      const tempDiv = document.createElement("div");
-      tempDiv.innerHTML = withBreaks;
-      let text = tempDiv.textContent || tempDiv.innerText || "";
-      // Replace non-breaking spaces and other common entities that cause jsPDF rendering issues
-      text = text.replace(/\u00a0/g, " ").replace(/&nbsp;/g, " ");
-      return text;
-    };
-
-    // Substitute template vars
+    // Substitute template vars (keep HTML structure intact so tables render properly in PDF)
     const substituted = injectTemplateVariables(letter.content, {
       nomor_surat: letter.letterNumber,
       tanggal: letter.letterDate ? formatDateIndo(letter.letterDate) : getCurrentFormattedDate(),
@@ -922,8 +905,6 @@ export default function SuratKeluar({
       perihal: letter.subject,
       nama_direktur: letter.signatory
     });
-
-    const formattedContent = stripHtml(substituted);
 
     // Pre-calculate Tembusan items & height so signature + Tembusan stay together on the same page
     const tembusanItems = (letter.tembusan && letter.tembusan.trim())
@@ -945,81 +926,21 @@ export default function SuratKeluar({
     const neededAfterFooterY = tembusanItems.length > 0 ? (42 + tembusanBlockHeight) : 31;
     const maxFooterY = maxBottomY - neededAfterFooterY;
 
-    // Restore body font before rendering paragraphs
-    doc.setFont("times", "normal");
-    doc.setFontSize(11);
-    doc.setTextColor(15, 23, 42);
-
-    // Split letter content by single/double newlines into clean logical paragraphs
-    const paragraphs = formattedContent.split(/\n+/).map(p => p.trim()).filter(Boolean);
-    const paragraphGap = 5.5; // Spacing between distinct paragraphs in mm
-    const footerSafeZoneY = Math.max(165, Math.min(245, maxFooterY - 9));
-
-    for (let i = 0; i < paragraphs.length; i++) {
-      const pText = paragraphs[i];
-      const pWrappedLines = doc.splitTextToSize(pText, contentWidth) as string[];
-      const pHeight = pWrappedLines.length * 5.25;
-
-      const limitY = currentPage === 1 ? footerSafeZoneY : 255;
-
-      if (bodyY + pHeight <= limitY) {
-        // Fits perfectly on the current page
-        doc.text(pWrappedLines, leftMargin, bodyY, {
-          align: "justify",
-          maxWidth: contentWidth,
-          lineHeightFactor: 1.35
-        });
-        bodyY += pHeight + paragraphGap;
-      } else {
-        // Does not fit! Let's calculate how many lines we can fit on this page
-        const availableHeight = limitY - bodyY;
-        const linesThatFitCount = Math.floor(availableHeight / 5.25);
-
-        if (linesThatFitCount >= 2) {
-          // If we can fit at least 2 lines, let's split the paragraph to avoid large blank spaces (orphans/widows protection)
-          const firstPart = pWrappedLines.slice(0, linesThatFitCount);
-          const secondPart = pWrappedLines.slice(linesThatFitCount);
-
-          doc.text(firstPart, leftMargin, bodyY, {
-            align: "justify",
-            maxWidth: contentWidth,
-            lineHeightFactor: 1.35
-          });
-
-          doc.addPage();
-          currentPage++;
-          bodyY = drawLetterhead(currentPage) + 12;
-          doc.setFont("times", "normal");
-          doc.setFontSize(11);
-          doc.setTextColor(15, 23, 42);
-
-          doc.text(secondPart, leftMargin, bodyY, {
-            align: "justify",
-            maxWidth: contentWidth,
-            lineHeightFactor: 1.35
-          });
-          bodyY += (secondPart.length * 5.25) + paragraphGap;
-        } else {
-          // If we can't even fit 2 lines, push the whole paragraph to the next page
-          doc.addPage();
-          currentPage++;
-          bodyY = drawLetterhead(currentPage) + 12;
-          doc.setFont("times", "normal");
-          doc.setFontSize(11);
-          doc.setTextColor(15, 23, 42);
-
-          doc.text(pWrappedLines, leftMargin, bodyY, {
-            align: "justify",
-            maxWidth: contentWidth,
-            lineHeightFactor: 1.35
-          });
-          bodyY += pHeight + paragraphGap;
-        }
-      }
-    }
+    // Render paragraphs, lists, headings, AND tables with proper borders & multi-page breaks
+    const rendered = renderHtmlContentToPDF(doc, substituted, {
+      startY: bodyY,
+      currentPage,
+      leftMargin,
+      contentWidth,
+      pageLimitY: 262,
+      paragraphGap: 5.5,
+      drawLetterhead
+    });
+    bodyY = rendered.y;
+    currentPage = rendered.currentPage;
 
     // --- 8. QR Code and Signatures Footer Grid (+ Tembusan kept together on same page) ---
-    const lastContentY = paragraphs.length > 0 ? bodyY - paragraphGap : bodyY;
+    const lastContentY = rendered.hasContent ? rendered.lastContentY : bodyY;
     const minFooterY = lastContentY + 9;
     let footerY: number;
 
